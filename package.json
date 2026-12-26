@@ -1,0 +1,11 @@
+{
+  "name": "catang",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Catang - PWA catatan keuangan pribadi dengan voice note, bergaya pop-art comic print.",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs"
+  }
+}
