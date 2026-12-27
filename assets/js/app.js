@@ -2911,8 +2911,8 @@ function handleInput(event) {
   }
   if (el.id === 'draftCategory') {
     if (state.sheet && state.sheet.type === 'draft') {
-      syncDraftFromInputs();
       const prevCat = state.sheet.draft.category;
+      syncDraftFromInputs();
       state.sheet.draft.category = el.value;
       if (el.value === 'bensin' && !state.sheet.draft.fuelType) state.sheet.draft.fuelType = 'spbu';
       syncDraftCategoryIcon();
@@ -2925,8 +2925,8 @@ function handleChange(event) {
   const el = event.target;
   if (!el || typeof el.id !== 'string') return;
   if (el.id === 'draftCategory' && state.sheet && state.sheet.type === 'draft') {
-    syncDraftFromInputs();
     const prevCat = state.sheet.draft.category;
+    syncDraftFromInputs();
     state.sheet.draft.category = el.value;
     if (el.value === 'bensin' && !state.sheet.draft.fuelType) state.sheet.draft.fuelType = 'spbu';
     syncDraftCategoryIcon();
