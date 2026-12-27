@@ -1,4 +1,4 @@
-const CACHE_NAME = 'catang-shell-v3';
+const CACHE_NAME = 'catang-shell-v4';
 const PRECACHE = [
   './',
   './index.html',
