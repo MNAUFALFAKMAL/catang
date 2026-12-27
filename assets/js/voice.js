@@ -47,73 +47,23 @@ export class VoiceCapture {
     }
     this.active = true;
     this.startedAt = performance.now();
-    this._startMeter();
     this._startRecognition();
     return true;
   }
 
-  _startMeter() {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
-    navigator.mediaDevices.getUserMedia({ audio: true })
-      .then((stream) => {
-        if (!this.active || this.canceled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        this._mediaStream = stream;
-        const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
-        this._audioCtx = ctx;
-        const source = ctx.createMediaStreamSource(stream);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 64;
-        analyser.smoothingTimeConstant = 0.65;
-        source.connect(analyser);
-        this._analyser = analyser;
-        const data = new Uint8Array(analyser.frequencyBinCount);
-
-        const tick = () => {
-          if (!this.active || this.canceled || !this._analyser) return;
-          this._analyser.getByteFrequencyData(data);
-          let sum = 0;
-          for (let i = 0; i < data.length; i += 1) sum += data[i];
-          const avg = sum / data.length / 255;
-          const level = avg < 0.04 ? 0 : Math.min(1, (avg - 0.04) * 3.2);
-          const bars = [];
-          for (let i = 0; i < 15; i += 1) {
-            const bin = data[i % data.length] / 255;
-            const v = level === 0 ? 0 : Math.min(1, Math.max(0.12, bin * 1.45));
-            bars.push(v);
-          }
-          this.handlers.onLevel?.(level, bars);
-          this._rafId = requestAnimationFrame(tick);
-        };
-        this._rafId = requestAnimationFrame(tick);
-      })
-      .catch(() => {
-        // Ignore mic meter failure; speech recognition continues normally.
-      });
+  _emitSpeechPulse() {
+    const bars = [];
+    for (let i = 0; i < 15; i += 1) {
+      bars.push(0.28 + Math.random() * 0.68);
+    }
+    this.handlers.onLevel?.(0.75, bars);
   }
 
   _stopMeter() {
-    if (this._rafId) {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
+    if (this._pulseTimer) {
+      clearInterval(this._pulseTimer);
+      this._pulseTimer = null;
     }
-    if (this._mediaStream) {
-      try {
-        this._mediaStream.getTracks().forEach((t) => t.stop());
-      } catch { /* ignore */ }
-      this._mediaStream = null;
-    }
-    if (this._audioCtx) {
-      try {
-        this._audioCtx.close();
-      } catch { /* ignore */ }
-      this._audioCtx = null;
-    }
-    this._analyser = null;
     this.handlers.onLevel?.(0, new Array(15).fill(0));
   }
 
@@ -130,6 +80,19 @@ export class VoiceCapture {
       this.recognition = recognition;
       this.recognitionDone = false;
 
+      recognition.onspeechstart = () => {
+        if (!this.active || this.canceled) return;
+        this._emitSpeechPulse();
+        clearInterval(this._pulseTimer);
+        this._pulseTimer = setInterval(() => {
+          if (this.active && !this.canceled) this._emitSpeechPulse();
+        }, 180);
+      };
+
+      recognition.onspeechend = () => {
+        this._stopMeter();
+      };
+
       recognition.onresult = (event) => {
         let finalText = '';
         let interimText = '';
@@ -141,6 +104,7 @@ export class VoiceCapture {
         }
         this.finalText = finalText.trim();
         this.interimText = interimText.trim();
+        if (this.finalText || this.interimText) this._emitSpeechPulse();
         this.handlers.onTranscript?.({ final: this.finalText, interim: this.interimText });
       };
 
