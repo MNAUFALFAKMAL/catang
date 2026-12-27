@@ -284,14 +284,14 @@ const EXPENSE_CATEGORY_HINTS = {
     'utang', 'hutang', 'pinjaman', 'tagihan', 'air bersih', 'kebersihan', 'satpam',
     'kost', 'bayar kost', 'bayar kos', 'token listrik', 'biaya admin', 'admin bank',
   ],
-  transport: [
-    'bensin', 'pertalite', 'pertamax', 'bbm', 'ojek', 'ojol', 'gojek', 'grab', 'goride',
-    'gocar', 'taksi', 'taxi', 'bluebird', 'parkir', 'tol', 'etoll', 'e tol', 'krl',
-    'mrt', 'lrt', 'transjakarta', 'bus', 'angkot', 'kopaja', 'metromini', 'kereta', 'kai',
-    'tiket kereta', 'tiket pesawat', 'pesawat', 'garuda', 'lion', 'citilink', 'bagasi',
-    'ongkos', 'tarif', 'servis motor', 'servis mobil', 'oli', 'tambal ban', 'cuci motor',
-    'cuci mobil', 'go send', 'gosend', 'grabexpress', 'jne', 'jnt', 'sicepat', 'anteraja',
-    'ongkir', 'pengiriman', 'taksi online', 'transportasi', 'bensin motor', 'isi bensin',
+  bensin: [
+    'bensin', 'pertalite', 'pertamax', 'bbm', 'spbu', 'pom', 'pom bensin', 'eceran',
+    'bensin spbu', 'bensin eceran', 'bensin motor', 'isi bensin', 'full tank',
+  ],
+  parents: [
+    'orang tua', 'ortu', 'ayah', 'ibu', 'mama', 'papa', 'bunda', 'bapak', 'emak',
+    'uang orang tua', 'kiriman orang tua', 'kasih ibu', 'kasih ayah', 'kasih ortu',
+    'kasih mama', 'kasih papa', 'kasih bunda', 'buat ibu', 'buat ayah', 'buat ortu',
   ],
   food: [
     'makan', 'makanan', 'minum', 'minuman', 'kopi', 'es teh', 'teh', 'boba', 'jajan',
@@ -579,11 +579,18 @@ export function parseVoiceInput(raw) {
   }
 
   const category = detectCategory(transcript, type);
+  const resolvedCategory = isCategoryOfType(category, type) ? category : type === 'income' ? 'other-income' : 'other-expense';
+  const padded = normalizeWords(transcript);
+  let fuelType = null;
+  if (resolvedCategory === 'bensin') {
+    fuelType = /\b(?:eceran|botol|warung)\b/.test(padded) ? 'eceran' : 'spbu';
+  }
   return {
     transcript,
     type,
     amount,
-    category: isCategoryOfType(category, type) ? category : type === 'income' ? 'other-income' : 'other-expense',
+    category: resolvedCategory,
+    fuelType,
     note: buildNote(transcript, categoryLabelFor(type, category)),
     wallet: detectWallet(transcript, type),
     fromWallet: null,
@@ -594,7 +601,7 @@ export function parseVoiceInput(raw) {
 function categoryLabelFor(type, category) {
   const tables = {
     expense: {
-      food: 'Makan & Minum', transport: 'Bensin & Transport', shopping: 'Belanja', bills: 'Tagihan',
+      food: 'Makan & Minum', bensin: 'Bensin', parents: 'Orang tua', shopping: 'Belanja', bills: 'Tagihan',
       fun: 'Hiburan', health: 'Kesehatan', education: 'Pendidikan', family: 'Keluarga',
       'other-expense': 'Pengeluaran lain',
     },

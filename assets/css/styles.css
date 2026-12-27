@@ -1706,17 +1706,16 @@ img, svg { max-width: 100%; }
 .voice-wave i {
   flex: 1;
   max-width: 7px;
-  height: var(--h, 50%);
+  height: 18%;
   display: block;
   background: var(--yellow);
   border-radius: 3px;
   opacity: 0.45;
   transform-origin: center;
+  transition: height 80ms ease-out, opacity 120ms ease;
 }
-.voice-recorder.is-recording .voice-wave i { opacity: 1; animation: voice-bounce 0.7s ease-in-out infinite alternate; }
-.voice-recorder.is-recording .voice-wave i:nth-child(3n) { animation-delay: 0.12s; }
-.voice-recorder.is-recording .voice-wave i:nth-child(3n+1) { animation-delay: 0.24s; }
-.voice-recorder.is-processing .voice-wave i { background: #ffffff; opacity: 0.7; animation: voice-bounce 0.5s ease-in-out infinite alternate; }
+.voice-recorder.is-recording .voice-wave i { opacity: 1; }
+.voice-recorder.is-processing .voice-wave i { background: #ffffff; opacity: 0.7; }
 @keyframes voice-bounce {
   from { transform: scaleY(0.35); }
   to { transform: scaleY(1); }

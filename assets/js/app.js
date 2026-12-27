@@ -28,6 +28,8 @@ import {
   WALLETS,
   getWallet,
   isWalletId,
+  FUEL_TYPES,
+  getFuelType,
 } from './categories.js';
 import { parseVoiceInput } from './parser.js';
 import {
@@ -65,12 +67,9 @@ const QUICK_NOTES = {
   transfer: ['Tarik tunai', 'Top up dompet', 'Tukar saldo', 'Pindah saldo'],
 };
 const VOICE_EXAMPLES = [
-  'Ngojek 85 ribu masuk gopay',
-  'Bensin 20 ribu cash',
-  'Tarik tunai gopay 100 ribu',
-  'Dana tuker cash 50 ribu',
-  'Cash dapat 10 ribu gopay berkurang',
-  'Gaji 8,5 juta masuk dana',
+  'Ngojek 5 ribu masuk gopay',
+  'Bensin 35 ribu cash',
+  'Ngojek 10 ribu masuk dana',
 ];
 const MAX_RECORDING_SECONDS = 45;
 const SHEET_CLOSE_MS = 220;
@@ -82,6 +81,7 @@ const state = {
   settings: {
     onboarded: false,
     budget: DEFAULT_BUDGET,
+    dailyTarget: 0,
     dataMode: null,
     openingBalances: { cash: 0, gopay: 0, dana: 0 },
   },
@@ -116,6 +116,7 @@ const els = {
   homeHero: document.getElementById('homeHero'),
   homeWallets: document.getElementById('homeWallets'),
   homeBudget: document.getElementById('homeBudget'),
+  homeDailyTarget: document.getElementById('homeDailyTarget'),
   homeRecent: document.getElementById('homeRecent'),
   txnSearch: document.getElementById('txnSearch'),
   txnSearchClear: document.getElementById('txnSearchClear'),
@@ -181,7 +182,7 @@ function normalizeOpening(raw) {
   if (raw && typeof raw === 'object') {
     for (const id of WALLET_IDS) {
       const value = Math.round(Number(raw[id]) || 0);
-      result[id] = value > 0 ? value : 0;
+      result[id] = Number.isFinite(value) ? value : 0;
     }
   }
   return result;
@@ -227,6 +228,7 @@ function ensureTxShape(raw) {
   } else {
     tx.type = tx.type === 'income' ? 'income' : 'expense';
     if (!isWalletId(tx.wallet)) tx.wallet = tx.type === 'income' ? 'gopay' : 'cash';
+    if (tx.category === 'transport') tx.category = 'bensin';
     if (!isCategoryOfType(tx.category, tx.type)) {
       tx.category = tx.type === 'income' ? 'other-income' : 'other-expense';
     }
@@ -315,19 +317,22 @@ function shiftMonth(delta) {
 // __DATA__
 
 async function loadData() {
-  const [txns, onboarded, budget, dataMode, opening] = await Promise.all([
+  const [txns, onboarded, budget, dailyTarget, dataMode, opening] = await Promise.all([
     getAllTransactions(),
     getSetting('onboarded', false),
     getSetting('budget', null),
+    getSetting('dailyTarget', 0),
     getSetting('dataMode', null),
     getSetting('openingBalances', null),
   ]);
   state.txns = (txns || []).filter((tx) => tx && typeof tx === 'object' && tx.id).map(ensureTxShape);
   await stripLegacyAudio(state.txns);
   const numericBudget = budget === null || budget === undefined ? DEFAULT_BUDGET : Number(budget);
+  const numericTarget = Number(dailyTarget);
   state.settings = {
     onboarded: Boolean(onboarded),
     budget: Number.isFinite(numericBudget) ? Math.max(0, Math.round(numericBudget)) : DEFAULT_BUDGET,
+    dailyTarget: Number.isFinite(numericTarget) ? Math.max(0, Math.round(numericTarget)) : 0,
     dataMode: dataMode === 'sample' || dataMode === 'real' ? dataMode : null,
     openingBalances: normalizeOpening(opening),
   };
@@ -484,6 +489,7 @@ function draftFromParsed(parsed, extra = {}) {
     type,
     amount: Number(parsed.amount) || 0,
     category,
+    fuelType: parsed.fuelType || (category === 'bensin' ? 'spbu' : null),
     note,
     transcript: parsed.transcript || '',
     source: 'manual',
@@ -627,7 +633,6 @@ function renderSampleBanner() {
 function renderHomeHero() {
   const list = monthTxns();
   const totals = totalsOf(list);
-  const wave = [14, 26, 40, 22, 52, 34, 18, 44, 58, 28, 38, 20, 48, 30, 16, 36, 24, 12];
   els.homeHero.innerHTML = `
     <section class="balance-card" aria-label="Saldo bulan ${escapeHTML(monthLabel(state.month))}">
       <div class="balance-dots" aria-hidden="true"></div>
@@ -648,9 +653,6 @@ function renderHomeHero() {
           <span class="split-label"><span class="split-dot expense" aria-hidden="true"></span>PENGELUARAN</span>
           <strong>${escapeHTML(formatRupiah(totals.expense))}</strong>
         </div>
-      </div>
-      <div class="balance-wave" aria-hidden="true">
-        ${wave.map((h, i) => `<i style="height:${h}px; animation-delay:${(i % 7) * 0.12}s"></i>`).join('')}
       </div>
     </section>`;
 }
@@ -730,6 +732,45 @@ function renderHomeRecent() {
   els.homeRecent.innerHTML = `<div class="txn-list">${list.map(transactionRow).join('')}</div>`;
 }
 
+function renderHomeDailyTarget() {
+  if (!els.homeDailyTarget) return;
+  const todayISO = toISODate(new Date());
+  const todayIncome = state.txns
+    .filter((tx) => tx.type === 'income' && tx.date === todayISO)
+    .reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
+  const target = Number(state.settings.dailyTarget) || 0;
+  const rawPct = target > 0 ? Math.round((todayIncome / target) * 100) : 0;
+  const pct = clamp(rawPct, 0, 100);
+  const reached = target > 0 && todayIncome >= target;
+  const footText = target > 0
+    ? (reached
+      ? `Target tercapai! Lebih ${formatRupiah(todayIncome - target)}`
+      : `Kurang ${formatRupiah(target - todayIncome)} lagi untuk target hari ini`)
+    : 'Atur target pendapatan harian supaya makin semangat narik.';
+
+  els.homeDailyTarget.innerHTML = `
+    <section class="budget-card daily-target-card" aria-labelledby="dailyTargetTitle" style="margin-top:12px">
+      <div class="budget-head">
+        <div>
+          <p class="panel-kicker" id="dailyTargetTitle">TARGET PENDAPATAN HARI INI</p>
+          <p class="budget-numbers">
+            <strong>${escapeHTML(formatRupiah(todayIncome))}</strong>
+            <span>${target > 0 ? `dari ${escapeHTML(formatRupiah(target))}` : 'hari ini'}</span>
+          </p>
+        </div>
+        <button class="icon-btn sm pressable" type="button" data-action="go-daily-target" aria-label="${target > 0 ? 'Ubah target pendapatan' : 'Atur target pendapatan'}">${icon('edit')}</button>
+      </div>
+      <div class="budget-track" role="progressbar" aria-label="Progres target pendapatan hari ini" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.min(rawPct, 100)}" aria-valuetext="${escapeHTML(`${rawPct}% tercapai`)}">
+        <span class="budget-fill ${reached ? 'tone-ok' : 'tone-warn'}" style="width:${pct}%"></span>
+      </div>
+      <div class="budget-foot">
+        <span class="budget-foot-text">${escapeHTML(footText)}</span>
+        ${target > 0 ? `<span class="budget-pct ${reached ? 'tone-ok' : 'tone-warn'}">${rawPct}%</span>` : ''}
+      </div>
+      ${target <= 0 ? `<button class="btn ghost sm pressable budget-set-btn" type="button" data-action="go-daily-target">${icon('plus')}ATUR TARGET</button>` : ''}
+    </section>`;
+}
+
 function renderHome() {
   const now = new Date();
   els.homeDate.textContent = formatDayDate(now, { year: true }).toUpperCase();
@@ -738,6 +779,7 @@ function renderHome() {
   renderHomeHero();
   renderHomeWallets();
   renderHomeBudget();
+  renderHomeDailyTarget();
   renderHomeRecent();
 }
 
@@ -1033,11 +1075,28 @@ function supportRow(label, ok, okText, failText) {
     </li>`;
 }
 
+function formatSignedInput(value) {
+  const str = String(value ?? '').trim();
+  const negative = str.startsWith('-');
+  const digits = str.replace(/\D/g, '').slice(0, 13);
+  if (!digits) return negative ? '-' : '';
+  return `${negative ? '-' : ''}${formatInputNumber(digits)}`;
+}
+
+function signedDigitsToNumber(value) {
+  const str = String(value ?? '').trim();
+  const negative = str.startsWith('-');
+  const num = digitsToNumber(str);
+  return negative && num > 0 ? -num : num;
+}
+
 function renderSettings() {
   const budget = Number(state.settings.budget) || 0;
   const budgetValue = budget > 0 ? formatInputNumber(String(budget)) : '';
+  const dailyTarget = Number(state.settings.dailyTarget) || 0;
+  const dailyTargetValue = dailyTarget > 0 ? formatInputNumber(String(dailyTarget)) : '';
   const opening = normalizeOpening(state.settings.openingBalances);
-  const openingValue = (id) => (opening[id] > 0 ? formatInputNumber(String(opening[id])) : '');
+  const openingValue = (id) => (opening[id] !== 0 ? formatSignedInput(String(opening[id])) : '');
   const mode = dataModeInfo();
   const canInstall = Boolean(state.deferredPrompt);
 
@@ -1068,6 +1127,29 @@ function renderSettings() {
           </form>
         </section>
 
+        <section class="comic-panel settings-card" aria-labelledby="setDailyTargetTitle">
+          <div class="panel-top">
+            <div>
+              <p class="panel-kicker">TARGET HARIAN</p>
+              <h2 class="panel-title" id="setDailyTargetTitle">TARGET PENDAPATAN</h2>
+            </div>
+            <span class="panel-tag blue">HARIAN</span>
+          </div>
+          <p class="panel-text">Tentukan target pemasukan untuk hari ini. Beranda akan menampilkan progres dan sisa targetnya.</p>
+          <form class="budget-form" data-form="daily-target" novalidate>
+            <label class="field-label" for="dailyTargetInput">Target pendapatan hari ini</label>
+            <div class="input-money">
+              <span>Rp</span>
+              <input id="dailyTargetInput" name="dailyTarget" type="text" inputmode="numeric" autocomplete="off" value="${escapeHTML(dailyTargetValue)}" placeholder="0">
+            </div>
+            <p class="field-hint">Kosongkan atau isi 0 untuk mematikan target harian.</p>
+            <div class="quick-amounts" role="group" aria-label="Pilihan cepat target harian">
+              ${[50000, 100000, 150000, 200000].map((amount) => `<button class="quick-chip" type="button" data-action="quick-daily-target" data-amount="${amount}">${escapeHTML(formatRupiahShort(amount))}</button>`).join('')}
+            </div>
+            <button class="btn primary block pressable" type="submit">${icon('check')}SIMPAN TARGET</button>
+          </form>
+        </section>
+
         <section class="comic-panel settings-card" aria-labelledby="setWalletTitle">
           <div class="panel-top">
             <div>
@@ -1088,7 +1170,7 @@ function renderSettings() {
                   </div>
                 </div>`).join('')}
             </div>
-            <p class="field-hint">Kosongkan atau isi 0 kalau saldo awalnya nol.</p>
+            <p class="field-hint">Bisa diisi minus (contoh: -50.000). Saldo otomatis tersinkron dengan catatan keluar, masuk, dan pindah.</p>
             <button class="btn primary block pressable" type="submit">${icon('check')}SIMPAN SALDO AWAL</button>
           </form>
         </section>
@@ -1179,14 +1261,18 @@ function voiceSheetHtml() {
   const canRecord = speechSupported;
   const live = recording ? [s.final, s.interim].filter(Boolean).join(' ') : '';
   const barHeights = [38, 62, 30, 84, 50, 96, 44, 70, 34, 78, 56, 90, 40, 66, 48];
-  const bars = barHeights.map((h) => `<i style="--h:${h}%"></i>`).join('');
+  const bars = barHeights.map((h) => `<i style="--h:${h}%; height:18%"></i>`).join('');
   let liveLabel = 'Tekan tombol untuk mulai bicara';
   if (recording) liveLabel = live || 'Mendengarkan...';
   if (processing) liveLabel = 'Memproses...';
 
   return `
-    ${sheetHeader('Catat cepat', 'Pakai suara')}
-    <p class="sheet-lead">Sebut nominal, jenis, dan dompetnya dalam satu kalimat. Contoh: &ldquo;Ngojek 85 ribu masuk gopay&rdquo;.</p>
+    ${sheetHeader('Catat cepat', 'Suara & Manual')}
+    <div class="segmented type-segments" role="group" aria-label="Pilih cara mencatat" style="margin-bottom:14px">
+      <button class="segment is-active" type="button" aria-pressed="true">${icon('mic')} Suara</button>
+      <button class="segment" type="button" data-action="open-form" aria-pressed="false">${icon('plus')} Catat manual</button>
+    </div>
+    <p class="sheet-lead">Sebut nominal, jenis, dan dompetnya dalam satu kalimat. Contoh: &ldquo;Ngojek 5 ribu masuk gopay&rdquo;.</p>
 
     <div class="voice-recorder ${recording ? 'is-recording' : ''} ${processing ? 'is-processing' : ''}">
       <div class="voice-wave" aria-hidden="true">${bars}</div>
@@ -1206,7 +1292,7 @@ function voiceSheetHtml() {
     <form class="voice-text-form" data-form="voice-text" novalidate>
       <label class="field-label" for="voiceTextInput">Tulis kalimat transaksi</label>
       <div class="voice-input-row">
-        <input class="text-input" id="voiceTextInput" name="text" type="text" autocomplete="off" enterkeyhint="go" placeholder="Ngojek 85 ribu masuk gopay" value="${escapeHTML(s.text || '')}" aria-describedby="voiceTextHint">
+        <input class="text-input" id="voiceTextInput" name="text" type="text" autocomplete="off" enterkeyhint="go" placeholder="Ngojek 5 ribu masuk gopay" value="${escapeHTML(s.text || '')}" aria-describedby="voiceTextHint">
         <button class="btn primary pressable voice-go" type="submit" aria-label="Baca kalimat">${icon('arrow-right')}</button>
       </div>
       <p class="field-hint" id="voiceTextHint">Tanpa tanda baca pun terbaca. Contoh lain ada di bawah.</p>
@@ -1238,6 +1324,14 @@ function walletOptionsHtml(field, selected) {
         ${active ? `<span class="wallet-option-check" aria-hidden="true">${icon('check')}</span>` : ''}
       </button>`;
   }).join('');
+}
+
+function fuelInfoText(draft) {
+  const fuel = getFuelType(draft.fuelType || 'spbu');
+  const amount = Number(draft.amount) || 0;
+  if (amount <= 0) return `${fuel.label}: Pertalite Rp ${formatInputNumber(String(fuel.pricePerLiter))}/liter.`;
+  const liters = amount / fuel.pricePerLiter;
+  return `${fuel.label} (Pertalite Rp ${formatInputNumber(String(fuel.pricePerLiter))}/L) ≈ ${liters.toFixed(2).replace('.', ',')} liter.`;
 }
 
 function draftSheetHtml() {
@@ -1299,6 +1393,21 @@ function draftSheetHtml() {
             <span class="select-caret" aria-hidden="true">${icon('chevron-down')}</span>
           </div>
         </div>
+        ${d.type === 'expense' && d.category === 'bensin' ? `
+          <div class="field" id="fuelTypeField">
+            <span class="field-label">Jenis Bensin (Pertalite)</span>
+            <div class="segmented type-segments" role="group" aria-label="Pilih jenis bensin">
+              ${FUEL_TYPES.map((f) => `<button class="segment ${(d.fuelType || 'spbu') === f.id ? 'is-active' : ''}" type="button" data-action="draft-fuel-type" data-fuel-type="${f.id}" aria-pressed="${(d.fuelType || 'spbu') === f.id}">${escapeHTML(f.short)} · Rp ${escapeHTML(formatInputNumber(String(f.pricePerLiter)))}/L</button>`).join('')}
+            </div>
+            <div class="quick-amounts" role="group" aria-label="Pilih cepat liter bensin" style="margin-top:8px">
+              ${[1, 2, 3, 4, 5].map((l) => {
+                const price = getFuelType(d.fuelType || 'spbu').pricePerLiter * l;
+                return `<button class="quick-chip ${d.amount === price ? 'is-active' : ''}" type="button" data-action="draft-fuel-liter" data-liter="${l}">${l} L</button>`;
+              }).join('')}
+            </div>
+            <p class="field-hint" id="fuelInfoHint">${escapeHTML(fuelInfoText(d))}</p>
+          </div>
+        ` : ''}
       `}
 
       <div class="field">
@@ -1684,6 +1793,15 @@ async function startVoice() {
       sheet.final = final || '';
       sheet.interim = interim || '';
       updateVoiceLive();
+    },
+    onLevel: (level, bars) => {
+      if (state.sheet !== sheet || sheet.phase !== 'recording') return;
+      const barEls = els.sheet.querySelectorAll('.voice-wave i');
+      barEls.forEach((el, idx) => {
+        const v = bars && bars[idx] !== undefined ? bars[idx] : level;
+        const pct = Math.max(16, Math.round(v * 100));
+        el.style.height = `${pct}%`;
+      });
     },
     onSpeechError: () => {},
     onError: ({ code }) => {
@@ -2359,11 +2477,30 @@ async function submitBudget(form) {
   toast(value > 0 ? `Anggaran bulanan disimpan: ${formatRupiah(value)}.` : 'Anggaran bulanan dimatikan.');
 }
 
+async function submitDailyTarget(form) {
+  const input = form.querySelector('[name="dailyTarget"]');
+  const value = digitsToNumber(input ? input.value : '');
+  if (value > 1e12) {
+    toast('Target terlalu besar. Periksa lagi jumlahnya.', { tone: 'error' });
+    if (input) input.focus();
+    return;
+  }
+  try {
+    await saveSettings({ dailyTarget: value });
+  } catch (error) {
+    console.error(error);
+    toast('Gagal menyimpan target harian.', { tone: 'error' });
+    return;
+  }
+  render();
+  toast(value > 0 ? `Target pendapatan harian disimpan: ${formatRupiah(value)}.` : 'Target pendapatan harian dimatikan.');
+}
+
 async function submitOpening(form) {
   const opening = {};
   for (const wallet of WALLETS) {
     const input = form.querySelector(`[name="opening_${wallet.id}"]`);
-    opening[wallet.id] = digitsToNumber(input ? input.value : '');
+    opening[wallet.id] = signedDigitsToNumber(input ? input.value : '');
   }
   try {
     await saveSettings({ openingBalances: opening });
@@ -2373,7 +2510,7 @@ async function submitOpening(form) {
     return;
   }
   render();
-  toast('Saldo awal dompet disimpan.');
+  toast('Saldo awal dompet disimpan & tersinkron.');
 }
 
 async function finishOnboarding(useSample) {
@@ -2458,9 +2595,45 @@ function focusSetting(id) {
 }
 
 function formatMoneyInput(el) {
-  const digits = el.value.replace(/\D/g, '').slice(0, 13);
+  const raw = el.value;
+  const selStart = el.selectionStart ?? raw.length;
+  const digitsBefore = raw.slice(0, selStart).replace(/\D/g, '').length;
+  const digits = raw.replace(/\D/g, '').slice(0, 13);
   const formatted = formatInputNumber(digits);
-  if (el.value !== formatted) el.value = formatted;
+  if (raw !== formatted) {
+    el.value = formatted;
+    if (document.activeElement === el && typeof el.setSelectionRange === 'function') {
+      let pos = 0;
+      let seen = 0;
+      while (pos < formatted.length && seen < digitsBefore) {
+        if (/\d/.test(formatted[pos])) seen += 1;
+        pos += 1;
+      }
+      el.setSelectionRange(pos, pos);
+    }
+  }
+  return digits;
+}
+
+function formatSignedMoneyInput(el) {
+  const raw = el.value;
+  const selStart = el.selectionStart ?? raw.length;
+  const negative = raw.trim().startsWith('-');
+  const digitsBefore = raw.slice(0, selStart).replace(/\D/g, '').length;
+  const digits = raw.replace(/\D/g, '').slice(0, 13);
+  const formatted = digits ? `${negative ? '-' : ''}${formatInputNumber(digits)}` : (negative ? '-' : '');
+  if (raw !== formatted) {
+    el.value = formatted;
+    if (document.activeElement === el && typeof el.setSelectionRange === 'function') {
+      let pos = negative && formatted.startsWith('-') ? 1 : 0;
+      let seen = 0;
+      while (pos < formatted.length && seen < digitsBefore) {
+        if (/\d/.test(formatted[pos])) seen += 1;
+        pos += 1;
+      }
+      el.setSelectionRange(pos, pos);
+    }
+  }
   return digits;
 }
 
@@ -2531,6 +2704,37 @@ async function runAction(action, target) {
       switchView('atur');
       focusSetting('budgetInput');
       break;
+    case 'go-daily-target':
+      switchView('atur');
+      focusSetting('dailyTargetInput');
+      break;
+    case 'quick-daily-target': {
+      const amount = Math.max(0, Number(target.dataset.amount) || 0);
+      const input = document.getElementById('dailyTargetInput');
+      if (input) {
+        input.value = amount > 0 ? formatInputNumber(String(amount)) : '';
+        input.focus();
+      }
+      break;
+    }
+    case 'draft-fuel-type': {
+      const sheet = state.sheet;
+      if (!sheet || sheet.type !== 'draft') break;
+      syncDraftFromInputs();
+      sheet.draft.fuelType = target.dataset.fuelType === 'eceran' ? 'eceran' : 'spbu';
+      rerenderSheet();
+      break;
+    }
+    case 'draft-fuel-liter': {
+      const sheet = state.sheet;
+      if (!sheet || sheet.type !== 'draft') break;
+      syncDraftFromInputs();
+      const liters = Math.max(1, Number(target.dataset.liter) || 1);
+      const fuel = getFuelType(sheet.draft.fuelType || 'spbu');
+      sheet.draft.amount = fuel.pricePerLiter * liters;
+      rerenderSheet();
+      break;
+    }
     case 'edit-opening':
       switchView('atur');
       focusSetting('opening-cash');
@@ -2637,6 +2841,9 @@ function handleSubmit(event) {
   } else if (kind === 'budget') {
     event.preventDefault();
     runSafely(submitBudget(formEl));
+  } else if (kind === 'daily-target') {
+    event.preventDefault();
+    runSafely(submitDailyTarget(formEl));
   } else if (kind === 'opening') {
     event.preventDefault();
     runSafely(submitOpening(formEl));
@@ -2664,12 +2871,12 @@ function handleInput(event) {
     renderTransactions();
     return;
   }
-  if (el.id === 'budgetInput') {
+  if (el.id === 'budgetInput' || el.id === 'dailyTargetInput') {
     formatMoneyInput(el);
     return;
   }
   if (el.id.startsWith('opening-')) {
-    formatMoneyInput(el);
+    formatSignedMoneyInput(el);
     return;
   }
   if (el.id === 'voiceTextInput') {
@@ -2684,6 +2891,10 @@ function handleInput(event) {
       btn.classList.toggle('is-active', Number(btn.dataset.amount) === state.sheet.draft.amount);
     });
     updateDraftPreview();
+    const fuelHint = document.getElementById('fuelInfoHint');
+    if (fuelHint && state.sheet.draft.category === 'bensin') {
+      fuelHint.textContent = fuelInfoText(state.sheet.draft);
+    }
     return;
   }
   if (el.id === 'draftNote') {
@@ -2700,8 +2911,12 @@ function handleInput(event) {
   }
   if (el.id === 'draftCategory') {
     if (state.sheet && state.sheet.type === 'draft') {
+      syncDraftFromInputs();
+      const prevCat = state.sheet.draft.category;
       state.sheet.draft.category = el.value;
+      if (el.value === 'bensin' && !state.sheet.draft.fuelType) state.sheet.draft.fuelType = 'spbu';
       syncDraftCategoryIcon();
+      if ((prevCat === 'bensin') !== (el.value === 'bensin')) rerenderSheet();
     }
   }
 }
@@ -2710,8 +2925,12 @@ function handleChange(event) {
   const el = event.target;
   if (!el || typeof el.id !== 'string') return;
   if (el.id === 'draftCategory' && state.sheet && state.sheet.type === 'draft') {
+    syncDraftFromInputs();
+    const prevCat = state.sheet.draft.category;
     state.sheet.draft.category = el.value;
+    if (el.value === 'bensin' && !state.sheet.draft.fuelType) state.sheet.draft.fuelType = 'spbu';
     syncDraftCategoryIcon();
+    if ((prevCat === 'bensin') !== (el.value === 'bensin')) rerenderSheet();
   }
 }
 
